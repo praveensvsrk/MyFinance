@@ -117,7 +117,7 @@ export interface MfSummary {
 export interface LoanYearSummary {
   fy: number;
   interest: Paise;
-  principal: Paise;
+  principal: Paise | null;
   source: 'entries' | 'certificate';
 }
 
@@ -388,7 +388,9 @@ export async function buildNetWorthInputs(db: FinanceDb): Promise<NetWorthInputs
       loanSnapshots.push({ date: snapshot.date, outstanding: -snapshot.balance });
     }
     for (const year of (await db.loanYears.toArray()).filter((row) => row.accountId === account.id)) {
-      fallbackByDate.set(fyEndDate(year.fy), year.closingOutstanding);
+      if (typeof year.closingOutstanding === 'number') {
+        fallbackByDate.set(fyEndDate(year.fy), year.closingOutstanding);
+      }
     }
     for (const entry of await db.loanEntries.where('accountId').equals(account.id).toArray()) {
       // Entries are more precise than a certificate's year-end point on the same date.
@@ -750,7 +752,7 @@ export async function loanSummary(db: FinanceDb): Promise<LoanSummary> {
       years.push({
         fy,
         interest: certificate.interestCharged,
-        principal: certificate.principalRepaid,
+        principal: certificate.principalRepaid ?? null,
         source: 'certificate',
       });
     }

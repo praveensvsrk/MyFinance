@@ -112,7 +112,7 @@ export function LoanPanel() {
                       <Money paise={year.interest} compact />
                     </td>
                     <td>
-                      <Money paise={year.principal} compact />
+                      {year.principal === null ? '—' : <Money paise={year.principal} compact />}
                     </td>
                   </tr>
                 ))}

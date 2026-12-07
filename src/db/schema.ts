@@ -97,9 +97,9 @@ export interface LoanYearRow {
   accountId: string;
   fy: number;
   interestCharged: Paise;
-  principalRepaid: Paise;
-  totalPaid: Paise;
-  closingOutstanding: Paise;
+  principalRepaid: Paise | null;
+  totalPaid: Paise | null;
+  closingOutstanding: Paise | null;
   importId: string;
 }
 
