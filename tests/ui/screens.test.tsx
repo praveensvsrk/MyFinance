@@ -154,26 +154,6 @@ describe('Account detail', () => {
     expect((await screen.findByTestId('account-balance')).textContent).toBe('₹50,00,000');
   });
 
-  it('shows a dash for principal on an interest-only certificate year', async () => {
-    await seed();
-    await db.loanYears.add({
-      accountId: 'loan',
-      fy: 2025,
-      interestCharged: 45_000_000,
-      principalRepaid: null,
-      totalPaid: null,
-      closingOutstanding: null,
-      importId: 'imp-cert',
-    });
-    renderAt('/accounts/loan');
-    const yearHeading = await screen.findByRole('heading', { name: 'By financial year' });
-    const table = yearHeading.closest('section')!;
-    const row = within(table).getByText(/FY 2025-26/).closest('tr')!;
-    const cells = within(row).getAllByRole('cell');
-    expect(cells[1].textContent).toBe('₹4.5L');
-    expect(cells[2].textContent).toBe('—');
-  });
-
   it('deletes an account after a confirming tap and returns to the account list', async () => {
     await seed();
     renderAt('/accounts/sbi');

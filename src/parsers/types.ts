@@ -113,16 +113,15 @@ export interface LoanCertificate {
   source: 'ubi-cert';
   accountLast4: string;
   fyStart: number;
-  periodFrom?: IsoDate;
-  sanctioned?: Paise;
-  releaseDate?: IsoDate;
-  emi?: Paise;
+  sanctioned: Paise;
+  releaseDate: IsoDate;
+  emi: Paise;
   closingDate: IsoDate;
-  closingOutstanding?: Paise;
+  closingOutstanding: Paise;
   interestCharged: Paise;
-  totalPaid?: Paise;
-  principalPaid?: Paise;
-  interestPaid?: Paise;
+  totalPaid: Paise;
+  principalPaid: Paise;
+  interestPaid: Paise;
   validation: Validation;
 }
 

@@ -22,7 +22,7 @@ describe('detectSource', () => {
   it('prefers the loan over UBI savings when both bank markers appear', () => {
     expect(detectSource('Union Bank of India UBIN0000001\nAccount Type : Loan Account')).toBe('ubi-loan');
   });
-  it('detects the summary UBI Loan Interest Certificate without bank name text', () => {
+  it('detects the interest-only UBI Loan Interest Certificate without bank name text', () => {
     expect(
       detectSource(
         'Loan Interest Certificate\nfor the period from 01 Apr 2026 to 31 Mar 2027\nAccount Number Scheme Type Currency Interest Amount Credited Interest Amount Debited',

@@ -21,7 +21,7 @@ describe('detectUbiCertificate', () => {
     expect(detectUbiCertificate('UNION BANK OF INDIA\nStatement of Account')).toBe(0);
   });
 
-  it('detects the online summary certificate without bank name text and with wrapped headers', () => {
+  it('detects the interest-only certificate without bank name text and with wrapped headers', () => {
     expect(
       detectUbiCertificate(
         'Loan Interest Certificate\nAccount Number Scheme Type Currency Interest Amount Credited Interest Amount Debited',
@@ -54,11 +54,10 @@ describe('parseUbiCertificate (synthetic)', () => {
     ].join('\n');
 
     const cert = parseUbiCertificate(linesOf(text));
-    expect(cert).toMatchObject({
+    expect(cert).toEqual({
       source: 'ubi-cert',
       accountLast4: '4321',
       fyStart: 2025,
-      periodFrom: '2025-04-01',
       sanctioned: 1_000_000_000,
       releaseDate: '2020-01-15',
       emi: 7_500_000,
@@ -68,11 +67,15 @@ describe('parseUbiCertificate (synthetic)', () => {
       totalPaid: 150_000_000,
       principalPaid: 70_000_000,
       interestPaid: 80_000_000,
+      validation: {
+        ok: true,
+        checks: [{ name: 'principal + interest = total paid', expected: 150_000_000, actual: 150_000_000, ok: true }],
+        notes: [],
+      },
     });
-    expect(cert.validation.ok).toBe(true);
   });
 
-  it('parses the online summary Loan Interest Certificate without principal or closing balance', () => {
+  it('rejects the online interest-only Loan Interest Certificate with a clear message', () => {
     const text = [
       'A. BORROWER',
       '10 EXAMPLE ROAD',
@@ -88,118 +91,7 @@ describe('parseUbiCertificate (synthetic)', () => {
       'Generation Date and Time 07 Dec 2026 05:26 PM',
     ].join('\n');
 
-    const cert = parseUbiCertificate(linesOf(text));
-    expect(cert).toEqual({
-      source: 'ubi-cert',
-      accountLast4: '4321',
-      fyStart: 2026,
-      periodFrom: '2026-04-01',
-      closingDate: '2027-03-31',
-      interestCharged: 45_000_000,
-      validation: {
-        ok: true,
-        checks: [
-          { name: 'certificate period matches one financial year', expected: 2026, actual: 2026, ok: true },
-          { name: 'currency is INR', expected: 'INR', actual: 'INR', ok: true },
-        ],
-        notes: [
-          'Interest-only certificate (no principal, EMI or closing balance).',
-          'Generated on 2026-12-07, before 2027-03-31.',
-        ],
-      },
-    });
-    expect(cert.sanctioned).toBeUndefined();
-    expect(cert.emi).toBeUndefined();
-    expect(cert.closingOutstanding).toBeUndefined();
-    expect(cert.principalPaid).toBeUndefined();
-    expect(cert.totalPaid).toBeUndefined();
-  });
-
-  it('nets non-zero Interest Amount Credited and notes it', () => {
-    const text = [
-      'Loan Interest Certificate',
-      'for the period from 01 Apr 2025 to 31 Mar 2026 is as follows -',
-      'Account Number Scheme Type Currency Interest Amount Credited Interest Amount Debited',
-      '998877665501234 Home Loan INR 1250.50 450000.00',
-      'Certificate Details',
-      'Generation Date and Time 15 Apr 2026 10:00 AM',
-    ].join('\n');
-
-    const cert = parseUbiCertificate(linesOf(text));
-    expect(cert.interestCharged).toBe(44_874_950);
-    expect(cert.validation.ok).toBe(true);
-    expect(cert.validation.notes).toEqual([
-      'Interest-only certificate (no principal, EMI or closing balance).',
-      'Net of interest credited (1250.50).',
-    ]);
-  });
-
-  it('handles wrapped lines, comma-grouped amounts and masked account numbers', () => {
-    const text = [
-      'Loan Interest Certificate',
-      'for the period from 01',
-      'Apr 2025 to 31 Mar 2026',
-      'Account Number Scheme Type Currency Interest Amount Credited Interest Amount',
-      'Debited',
-      'XXXXXXXX4321 Housing Loan',
-      '(Floating) INR 0.0 1,25,000.50',
-      'Customer ID 999888777',
-    ].join('\n');
-
-    const cert = parseUbiCertificate(linesOf(text));
-    expect(cert.accountLast4).toBe('4321');
-    expect(cert.fyStart).toBe(2025);
-    expect(cert.closingDate).toBe('2026-03-31');
-    expect(cert.interestCharged).toBe(12_500_050);
-    expect(cert.validation.ok).toBe(true);
-  });
-
-  it('prefers the Home Loan row when multiple loan accounts appear', () => {
-    const text = [
-      'Loan Interest Certificate',
-      'for the period from 01 Apr 2025 to 31 Mar 2026',
-      'Account Number Scheme Type Currency Interest Amount Credited Interest Amount Debited',
-      '111122223309999 Car Loan INR 0.0 25000.00',
-      '111122223304321 Home Loan INR 0.0 320000.00',
-      'Certificate Details',
-    ].join('\n');
-
-    const cert = parseUbiCertificate(linesOf(text));
-    expect(cert.accountLast4).toBe('4321');
-    expect(cert.interestCharged).toBe(32_000_000);
-    expect(cert.validation.notes).toContain(
-      'Certificate listed 2 loan accounts; imported Home Loan ending in 4321.',
-    );
-  });
-
-  it('flags multi-FY ranges and non-INR currencies in validation checks', () => {
-    const text = [
-      'Loan Interest Certificate',
-      'for the period from 01 Apr 2025 to 31 Mar 2027',
-      'Account Number Scheme Type Currency Interest Amount Credited Interest Amount Debited',
-      '****4321 Home Loan USD 0.0 1000.00',
-    ].join('\n');
-
-    const cert = parseUbiCertificate(linesOf(text));
-    expect(cert.validation.ok).toBe(false);
-    expect(cert.validation.checks).toEqual([
-      { name: 'certificate period matches one financial year', expected: 2025, actual: 2026, ok: false },
-      { name: 'currency is INR', expected: 'INR', actual: 'USD', ok: false },
-    ]);
-  });
-
-  it('reports clear errors when period or loan row is missing', () => {
-    expect(() =>
-      parseUbiCertificate(linesOf('Loan Interest Certificate\nAccount Number Scheme Type Currency\n123456 Home Loan INR 0.0 100.00')),
-    ).toThrow('UBI certificate: "financial year" not found');
-
-    expect(() =>
-      parseUbiCertificate(
-        linesOf(
-          'Loan Interest Certificate\nfor the period from 01 Apr 2026 to 31 Mar 2027\nAccount Number Scheme Type Currency Interest Amount Credited Interest Amount Debited\nCertificate Details',
-        ),
-      ),
-    ).toThrow('UBI certificate: "loan account row" not found');
+    expect(() => parseUbiCertificate(linesOf(text))).toThrow(/interest-only certificate/i);
   });
 });
 

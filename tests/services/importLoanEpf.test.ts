@@ -252,51 +252,6 @@ describe('loan mapper', () => {
     expect(await db.balanceSnapshots.count()).toBe(1);
     expect(await db.accounts.count()).toBe(1);
   });
-
-  it('preserves meta and snapshots when importing a summary interest-only certificate', async () => {
-    await commitImport(db, await previewFromParsed(db, certificate(), 'hash-cert-detailed'));
-
-    const summaryCert: LoanCertificate = {
-      source: 'ubi-cert',
-      accountLast4: '4321',
-      fyStart: 2026,
-      periodFrom: '2026-04-01',
-      closingDate: '2027-03-31',
-      interestCharged: 45_000_000,
-      validation: ok(),
-    };
-    const preview = await previewFromParsed(db, summaryCert, 'hash-cert-summary');
-    expect(preview.mapped.summary.period).toEqual(['2026-04-01', '2027-03-31']);
-    expect(preview.mapped.summary.counts).toEqual({ loanYears: 1 });
-    expect(preview.mapped.tables.balanceSnapshots).toBeUndefined();
-
-    await commitImport(db, preview);
-
-    const account = await db.accounts.get('ubi-loan-4321');
-    expect(account?.meta).toMatchObject({
-      sanctioned: 1_000_000_000,
-      releaseDate: '2020-01-15',
-      bankEmi: 8_000_000,
-    });
-
-    const year = await db.loanYears.get(['ubi-loan-4321', 2026]);
-    expect(year).toMatchObject({
-      interestCharged: 45_000_000,
-      principalRepaid: null,
-      totalPaid: null,
-      closingOutstanding: null,
-    });
-
-    // Existing FY 2025 snapshot remains and no 2027-03-31 snapshot is added.
-    expect(await db.balanceSnapshots.count()).toBe(1);
-    expect(await db.balanceSnapshots.get(['ubi-loan-4321', '2026-03-31'])).toBeDefined();
-    expect(await db.balanceSnapshots.get(['ubi-loan-4321', '2027-03-31'])).toBeUndefined();
-
-    // Re-importing the summary certificate replaces the FY 2026 year row cleanly.
-    await commitImport(db, await previewFromParsed(db, summaryCert, 'hash-cert-summary-2'));
-    expect(await db.loanYears.count()).toBe(2);
-    expect(await db.balanceSnapshots.count()).toBe(1);
-  });
 });
 
 describe('EPF mapper', () => {

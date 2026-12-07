@@ -728,31 +728,6 @@ describe('loanSummary', () => {
       { id: 'le-prepayment', date: '2026-10-15', amount: 5_000_000, description: 'Prepayment' },
     ]);
   });
-
-  it('handles interest-only certificate rows with null principal and closing outstanding', async () => {
-    await db.loanYears.add({
-      accountId: 'ubi-loan-1234',
-      fy: 2024,
-      interestCharged: 4_500_000,
-      principalRepaid: null,
-      totalPaid: null,
-      closingOutstanding: null,
-      importId: 'imp-cert-summary',
-    });
-
-    await db.balanceSnapshots.where('accountId').equals('ubi-loan-1234').delete();
-    const inputs = await buildNetWorthInputs(db);
-    // Clamped to FY2025's 55,000,000; FY2024's null closingOutstanding must not inject 0.
-    expect(inputs.loanOutstanding('2025-03-31')).toBe(55_000_000);
-
-    const summary = await loanSummary(db);
-    expect(summary.years.find((year) => year.fy === 2024)).toEqual({
-      fy: 2024,
-      interest: 4_500_000,
-      principal: null,
-      source: 'certificate',
-    });
-  });
 });
 
 describe('epfSummary', () => {

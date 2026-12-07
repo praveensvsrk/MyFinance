@@ -140,41 +140,37 @@ export async function mapLoanStatement(db: FinanceDb, s: LoanStatement): Promise
 export async function mapLoanCertificate(db: FinanceDb, c: LoanCertificate): Promise<Mapped> {
   const accountId = loanAccountId(c.accountLast4);
   const existing = await db.accounts.get(accountId);
-  const meta: Record<string, unknown> = { ...(existing?.meta ?? {}) };
-  if (c.sanctioned !== undefined) meta.sanctioned = c.sanctioned;
-  if (c.releaseDate !== undefined) meta.releaseDate = c.releaseDate;
-  if (c.emi !== undefined) meta.bankEmi = c.emi;
+  const meta = {
+    ...(existing?.meta ?? {}),
+    sanctioned: c.sanctioned,
+    releaseDate: c.releaseDate,
+    bankEmi: c.emi,
+  };
 
   const year: LoanYearRow = {
     accountId,
     fy: c.fyStart,
     interestCharged: c.interestCharged,
-    principalRepaid: c.principalPaid ?? null,
-    totalPaid: c.totalPaid ?? null,
-    closingOutstanding: c.closingOutstanding ?? null,
+    principalRepaid: c.principalPaid,
+    totalPaid: c.totalPaid,
+    closingOutstanding: c.closingOutstanding,
     importId: '',
   };
-
-  const tables: Mapped['tables'] = { loanYears: [year] };
-  const replace: NonNullable<Mapped['replace']> = [{ table: 'loanYears', where: { accountId, fy: c.fyStart } }];
-  const counts: Record<string, number> = { loanYears: 1 };
-
-  if (c.closingOutstanding !== undefined) {
-    const snapshotDate = fyEndDate(c.fyStart);
-    tables.balanceSnapshots = [
-      { accountId, date: snapshotDate, balance: -c.closingOutstanding, source: 'statement', importId: '' },
-    ];
-    replace.push({ table: 'balanceSnapshots', where: { accountId, date: snapshotDate } });
-    counts.balanceSnapshots = 1;
-  }
+  const snapshotDate = fyEndDate(c.fyStart);
+  const snapshots: SnapshotRow[] = [
+    { accountId, date: snapshotDate, balance: -c.closingOutstanding, source: 'statement', importId: '' },
+  ];
 
   return {
-    tables,
-    replace,
+    tables: { loanYears: [year], balanceSnapshots: snapshots },
+    replace: [
+      { table: 'loanYears', where: { accountId, fy: c.fyStart } },
+      { table: 'balanceSnapshots', where: { accountId, date: snapshotDate } },
+    ],
     accountsToUpsert: [accountRow(c.accountLast4, meta)],
     summary: {
-      period: [c.periodFrom ?? `${c.fyStart}-04-01`, c.closingDate],
-      counts,
+      period: [`${c.fyStart}-04-01`, c.closingDate],
+      counts: { loanYears: 1, balanceSnapshots: 1 },
       duplicates: 0,
     },
   };
