@@ -13,9 +13,24 @@ export function readWorkbook(bytes: Uint8Array): WorkBook {
 function rowsOf(wb: WorkBook, name: string): Row[] | null {
   const ws = wb.Sheets[name];
   if (!ws) return null;
-  return XLSX.utils
-    .sheet_to_json<unknown[]>(ws, { header: 1, raw: false, defval: '' })
-    .map((r) => r.map((c) => String(c).trim()));
+  // E*TRADE exports some numeric cells (e.g. Qty. or Amount) with an empty Excel numFmt, which
+  // leaves SheetJS's formatted `w` string empty while `v` holds the number.
+  const formatted = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: false, defval: '' });
+  const raw = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, raw: true, defval: '' });
+  const rowCount = Math.max(formatted.length, raw.length);
+  const out: Row[] = [];
+  for (let ri = 0; ri < rowCount; ri++) {
+    const fRow = formatted[ri] ?? [];
+    const rRow = raw[ri] ?? [];
+    const colCount = Math.max(fRow.length, rRow.length);
+    const row: Row = [];
+    for (let ci = 0; ci < colCount; ci++) {
+      const text = String(fRow[ci] ?? '').trim();
+      row.push(text !== '' ? text : String(rRow[ci] ?? '').trim());
+    }
+    out.push(row);
+  }
+  return out;
 }
 
 export function detectBenefitHistory(wb: WorkBook): number {
@@ -32,6 +47,13 @@ function col(headers: Row, name: string, after?: string): number {
   if (i < 0) throw new Error(`Benefit History: column "${name}"${after ? ` after "${after}"` : ''} not found`);
   return i;
 }
+
+function optCol(headers: Row, name: string, after?: string): number {
+  const from = after === undefined ? 0 : headers.indexOf(after);
+  return from < 0 ? -1 : headers.indexOf(name, from);
+}
+
+const cell = (r: Row, i: number) => (i >= 0 ? (r[i] ?? '') : '');
 
 /** Values of the optional "Symbol" column on the rows of a sheet that carry one. */
 function symbolsOf(rows: Row[] | null): string[] {
@@ -62,11 +84,14 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
       granted: col(H, 'Granted Qty.'),
       vested: col(H, 'Vested Qty.'),
       sellable: col(H, 'Sellable Qty.'),
+      pendingSale: optCol(H, 'Pending Sale Qty.'),
+      blocked: optCol(H, 'Blocked Qty.'),
       grantNumber: col(H, 'Grant Number'),
       unvested: col(H, 'Unvested Qty.'),
       cancelled: col(H, 'Cancelled Qty.'),
       evDate: col(H, 'Date'),
       evType: col(H, 'Event Type'),
+      evQty: optCol(H, 'Qty. or Amount'),
       period: col(H, 'Vest Period'),
       vestDate: col(H, 'Vest Date'),
       vGranted: col(H, 'Granted Qty.', 'Vest Period'),
@@ -74,6 +99,7 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
       vVested: col(H, 'Vested Qty.', 'Vest Period'),
       vReleased: col(H, 'Released Qty', 'Vest Period'),
       vSellable: col(H, 'Sellable Qty.', 'Vest Period'),
+      vBlocked: optCol(H, 'Blocked Qty.', 'Vest Period'),
       taxableGain: col(H, 'Taxable Gain'),
       taxRate: col(H, 'Effective Tax Rate'),
       withholding: col(H, 'Withholding Amount'),
@@ -92,7 +118,7 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
             cancelledShares: qty(r[c.cancelled]),
             vestedShares: qty(r[c.vested]),
             unvestedShares: qty(r[c.unvested]),
-            sellableShares: qty(r[c.sellable]),
+            sellableShares: round4(qty(r[c.sellable]) + qty(cell(r, c.blocked)) + qty(cell(r, c.pendingSale))),
           });
           break;
         case 'Vest Schedule': {
@@ -104,7 +130,7 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
             cancelledShares: qty(r[c.vCancelled]),
             vestedShares: qty(r[c.vVested]),
             releasedShares: qty(r[c.vReleased]),
-            sellableShares: qty(r[c.vSellable]),
+            sellableShares: round4(qty(r[c.vSellable]) + qty(cell(r, c.vBlocked))),
             sharesWithheld: 0,
             fmvUsdCents: null,
             taxableGainUsdCents: null,
@@ -125,11 +151,20 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
           break;
         }
         case 'Event':
-          if (r[c.evType] === 'Shares sold') sales.push({ date: parseUsDate(r[c.evDate]), plan: 'RSU', grantNumber: r[c.grantNumber] });
+          if (r[c.evType] === 'Shares sold') {
+            const soldQty = qty(cell(r, c.evQty));
+            sales.push({
+              date: parseUsDate(r[c.evDate]),
+              plan: 'RSU',
+              grantNumber: r[c.grantNumber],
+              ...(soldQty > 0 ? { shares: soldQty } : {}),
+            });
+          }
           break;
       }
     }
 
+    // Pass 1: resolve vest status, FMV and shares withheld for taxes.
     for (const v of vests) {
       const key = `${v.grantNumber}#${v.period}`;
       if (v.vestedShares > 0) {
@@ -138,20 +173,55 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
           v.fmvUsdCents = Math.round(v.taxableGainUsdCents / v.vestedShares);
           v.sharesWithheld = Math.round((withholding.get(key) ?? 0) / (v.taxableGainUsdCents / v.vestedShares));
         }
-        lots.push({
-          key,
-          source: 'RSU',
-          acquiredDate: v.vestDate,
-          netShares: round4(v.vestedShares - v.sharesWithheld),
-          remainingShares: v.sellableShares,
-          costPerShareUsdCents: v.fmvUsdCents ?? 0,
-          remainingCostUsdCents: v.taxableGainUsdCents
-            ? Math.round((v.taxableGainUsdCents * v.sellableShares) / v.vestedShares)
-            : 0,
-        });
       } else if (v.cancelledShares > 0 && v.cancelledShares >= v.shares) {
         v.status = 'cancelled';
       }
+    }
+
+    // Pass 2: during a trading blackout E*TRADE moves held shares to Grant.Blocked Qty. and leaves
+    // per-vest Sellable Qty./Blocked Qty. blank; reconstruct per-vest remaining shares FIFO from
+    // net vested shares less "Shares sold" events on that grant.
+    for (const g of grants) {
+      if (g.type !== 'RSU') continue;
+      const vs = vests.filter((v) => v.grantNumber === g.grantNumber);
+      if (g.sellableShares > 0 && sum(vs.map((v) => v.sellableShares)) === 0) {
+        const vestedLots = vs
+          .filter((v) => v.status === 'vested')
+          .sort((a, b) => (a.vestDate !== b.vestDate ? (a.vestDate < b.vestDate ? -1 : 1) : a.period - b.period));
+        for (const v of vestedLots) {
+          v.sellableShares = Math.max(0, round4(v.vestedShares - v.sharesWithheld));
+        }
+        const grantSales = sales
+          .filter((s) => s.plan === 'RSU' && s.grantNumber === g.grantNumber && (s.shares ?? 0) > 0)
+          .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+        for (const sale of grantSales) {
+          let toSell = sale.shares ?? 0;
+          for (const v of vestedLots) {
+            if (toSell <= 0) break;
+            if (v.vestDate > sale.date || v.sellableShares <= 0) continue;
+            const take = Math.min(v.sellableShares, toSell);
+            v.sellableShares = round4(v.sellableShares - take);
+            toSell = round4(toSell - take);
+          }
+        }
+      }
+    }
+
+    // Pass 3: build RSU lots from the finalized per-vest remaining shares.
+    for (const v of vests) {
+      if (v.status !== 'vested') continue;
+      const key = `${v.grantNumber}#${v.period}`;
+      lots.push({
+        key,
+        source: 'RSU',
+        acquiredDate: v.vestDate,
+        netShares: round4(v.vestedShares - v.sharesWithheld),
+        remainingShares: v.sellableShares,
+        costPerShareUsdCents: v.fmvUsdCents ?? 0,
+        remainingCostUsdCents: v.taxableGainUsdCents
+          ? Math.round((v.taxableGainUsdCents * v.sellableShares) / v.vestedShares)
+          : 0,
+      });
     }
 
     for (const g of grants) {
@@ -179,6 +249,8 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
       price: col(H, 'Purchase Price'),
       purchased: col(H, 'Purchased Qty.'),
       sellable: col(H, 'Sellable Qty.'),
+      blocked: optCol(H, 'Blocked Qty.'),
+      pendingSale: optCol(H, 'Pending Sale Qty.'),
       offering: col(H, 'Grant Date'),
       discount: col(H, 'Discount Percent'),
       grantFmv: col(H, 'Grant Date FMV'),
@@ -195,7 +267,9 @@ export function parseBenefitHistory(wb: WorkBook): BenefitHistory {
           purchaseDate: parseDate(r[c.purchaseDate]),
           purchasePriceUsdCents: cents(r[c.price]),
           purchasedShares: qty(r[c.purchased]),
-          sellableShares: qty(r[c.sellable]),
+          sellableShares: round4(
+            Math.max(qty(r[c.sellable]), qty(cell(r, c.blocked))) + qty(cell(r, c.pendingSale)),
+          ),
           grantDateFmvUsdCents: cents(r[c.grantFmv]),
           purchaseDateFmvUsdCents: cents(r[c.purchaseFmv]),
           discountPct: pct(r[c.discount]),
